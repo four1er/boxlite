@@ -33,7 +33,10 @@ import { SkipThrottle } from '@nestjs/throttler'
 import { ApiTags, ApiBearerAuth, ApiResponse, ApiExcludeController } from '@nestjs/swagger'
 import { Request } from 'express'
 import { CombinedAuthGuard } from '../auth/combined-auth.guard'
-import { OrganizationResourceActionGuard } from '../organization/guards/organization-resource-action.guard'
+import {
+  OrganizationResourceActionGuard,
+  ProxyBoxWrite,
+} from '../organization/guards/organization-resource-action.guard'
 import { RequiredOrganizationResourcePermissions } from '../organization/decorators/required-organization-resource-permissions.decorator'
 import { OrganizationResourcePermission } from '../organization/enums/organization-resource-permission.enum'
 import { AuthContext } from '../common/decorators/auth-context.decorator'
@@ -52,6 +55,7 @@ import { BoxCreationAdmission } from '../box/enums/box-creation-admission.enum'
 import { BoxDesiredState } from '../box/enums/box-desired-state.enum'
 import { BoxResponseDto, ListBoxesResponseDto } from './dto/box-response.dto'
 import { CreateBoxDto, InboundNetworkSpecDto, OutboundNetworkSpecDto } from './dto/create-box.dto'
+import { validateOutboundPut } from './outbound-put'
 import { boxToBoxResponse, createBoxToCreateBox } from './mappers/box-to-box.mapper'
 import { Audit, AUDIT_TARGET_ID, MASKED_AUDIT_VALUE, TypedRequest } from '../audit/decorators/audit.decorator'
 import { AuditAction } from '../audit/enums/audit-action.enum'
@@ -117,6 +121,7 @@ export class BoxliteBoxController {
   ) {}
 
   @Post()
+  @ProxyBoxWrite('create')
   @UseGuards(BoxVolumeAttachmentGuard, BillingAdmissionGuard)
   @ObserveBoxReadiness('create')
   @RequiredOrganizationResourcePermissions([OrganizationResourcePermission.WRITE_BOXES])
@@ -163,7 +168,11 @@ export class BoxliteBoxController {
     @UserContext() ctx: Context,
     @Req() request?: Request,
   ): Promise<BoxResponseDto> {
+    const outbound = dto.network?.outbound
+    if (outbound?.udp !== undefined && (!outbound.proxy || (outbound.udp === 'proxy' && outbound.mode !== 'enabled')))
+      throw new BadRequestException('UDP forwarding requires an enabled proxy binding')
     if (dto.checkpoint_id !== undefined) {
+      if (outbound?.proxy !== undefined) throw new BadRequestException('Restore cannot override a saved proxy')
       return this.createBoxFromCheckpoint(authContext, dto, ctx, request)
     }
 
@@ -175,7 +184,8 @@ export class BoxliteBoxController {
     // this flag routes the finally backstop to the early-failure paths only.
     let deferredAdmission = false
     try {
-      if (!extendedRequest(createBoxDto) && this.speculativeAdmission?.isEnabled()) {
+      const proxy = dto.network?.outbound?.proxy
+      if (proxy === undefined && !extendedRequest(createBoxDto) && this.speculativeAdmission?.isEnabled()) {
         speculativeWork = await this.speculativeAdmission.start(organization)
         void speculativeWork.resourceLimits.catch(() => undefined)
       }
@@ -184,6 +194,7 @@ export class BoxliteBoxController {
       void maxCreatedBoxes.catch(() => undefined)
 
       let box = await this.boxService.create(createBoxDto, organization, ctx, {
+        ...(proxy !== undefined ? { proxy, udp: outbound?.udp, proxyCaller: proxyCaller(authContext) } : {}),
         ...(speculativeWork ? { speculativeAdmission: speculativeWork } : { maxCreatedBoxesPromise: maxCreatedBoxes }),
         createdBy: authContext.userId,
         onStarted: request?.[ON_BOX_STARTED],
@@ -594,6 +605,7 @@ export class BoxliteBoxController {
   }
 
   @Post(':boxId/start')
+  @ProxyBoxWrite('start')
   @UseGuards(BillingAdmissionGuard)
   @RequiredOrganizationResourcePermissions([OrganizationResourcePermission.WRITE_BOXES])
   @ApiResponse({
@@ -719,6 +731,7 @@ export class BoxliteBoxController {
       return true
     },
   })
+  @ProxyBoxWrite('outbound')
   @RequiredOrganizationResourcePermissions([OrganizationResourcePermission.WRITE_BOXES])
   @ApiResponse({ status: 200, type: OutboundNetworkSpecDto })
   @Audit({
@@ -736,17 +749,30 @@ export class BoxliteBoxController {
   async updateOutboundNetwork(
     @AuthContext() authContext: OrganizationAuthContext,
     @Param('boxId') boxId: string,
-    @Body() dto: OutboundNetworkSpecDto,
-  ): Promise<OutboundNetworkSpecDto> {
+    @Body() dto: OutboundNetworkSpecDto | { proxy: string | null },
+    @Req() req: Request,
+  ): Promise<OutboundNetworkSpecDto & { proxy?: string | null }> {
+    validateOutboundPut(dto, req.headers)
     const box = await this.boxService.setOutboundNetwork(
       boxId,
-      { mode: dto.mode, allow_net: dto.allow_net ?? [], ...(dto.deny_net !== undefined && { deny_net: dto.deny_net }) },
+      'proxy' in dto
+        ? { proxy: dto.proxy }
+        : {
+            mode: dto.mode,
+            allow_net: dto.allow_net ?? [],
+            ...(dto.deny_net !== undefined && { deny_net: dto.deny_net }),
+            ...(dto.udp ? { udp: dto.udp } : {}),
+          },
       authContext.organizationId,
+      proxyCaller(authContext),
     )
     return {
       mode: box.outboundEnabled ? 'enabled' : 'disabled',
       allow_net: box.outboundAllowNet ?? [],
-      ...(dto.deny_net !== undefined || box.outboundDenyNet != null ? { deny_net: box.outboundDenyNet ?? [] } : {}),
+      ...(('deny_net' in dto && dto.deny_net !== undefined) || box.outboundDenyNet != null
+        ? { deny_net: box.outboundDenyNet ?? [] }
+        : {}),
+      ...('proxy' in dto ? { proxy: dto.proxy } : dto.udp ? { udp: dto.udp } : {}),
     }
   }
 
@@ -756,4 +782,8 @@ export class BoxliteBoxController {
       [BoxState.UNKNOWN, BoxState.CREATING, BoxState.STARTING, BoxState.RESTORING].includes(box.state)
     )
   }
+}
+
+function proxyCaller({ userId, apiKey }: OrganizationAuthContext) {
+  return { userId, keyHash: apiKey ? apiKey.keyHash : null }
 }

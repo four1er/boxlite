@@ -49,7 +49,10 @@ export type SshStatus = JsSshStatus;
 type BoxLike = Omit<JsBox, "network"> & {
   readonly network: {
     updateInbound(spec: InboundNetworkSpec): Promise<void>;
-    updateOutbound(spec: OutboundNetworkSpec): Promise<void>;
+    updateOutbound(
+      spec: OutboundNetworkSpec,
+      udp?: "proxy" | "blocked",
+    ): Promise<void>;
     tunnel(
       target: NativeSocketAddress,
       options?: TunnelOptions,
@@ -425,10 +428,14 @@ export class NetworkHandle {
   }
 
   /** Replace outbound policy. Include denials or pass denyNet: [] to clear them. */
-  async updateOutbound(spec: OutboundNetworkSpec): Promise<void> {
+  async updateOutbound(
+    spec: OutboundNetworkSpec,
+    udp?: "proxy" | "blocked",
+  ): Promise<void> {
     validateNetworkReplacement(spec, "outbound");
     const box = this.existingBox();
-    await box.network.updateOutbound(spec);
+    if (udp === undefined) await box.network.updateOutbound(spec);
+    else await box.network.updateOutbound(spec, udp);
   }
 
   /**
