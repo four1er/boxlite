@@ -419,9 +419,10 @@ Cloud invalidates lookup keys after success or an unknown commit. Only confirmed
 rows supply timestamps for admission cache updates. A failed cache delete can
 leave old details visible until the 10-second cache entry expires.
 
-Named reuse checks the policy in the response. Both ID and name lookups
-use the same cache settings as other detail requests. The check does not
-lock the Box against a concurrent edit.
+On named reuse, REST clients check the returned policy for explicit
+`deny_net` (including `[]`), port or IPv6 rules, or more than ten allows.
+Both ID and name lookups use the same cache settings as other detail requests.
+The check does not lock the Box against a concurrent edit.
 
 ```text
 Stale entry   cache denial → clear commits → eviction fails → GET reports denial → reuse accepts denial
@@ -528,37 +529,81 @@ Changing an authenticated endpoint requires a new credential or explicit clearin
 Public records expose only a credential presence flag.
 A running Box keeps its installed configuration until rebind or restart.
 
-The database enforces ownership of the Box and registration by the same organization.
-Pending and committed references block deletion, as do checkpoints retained after Box deletion.
-The bridge compares the registration ID and boot identity independently of password changes.
+The [storage schema](platform/schema.md#outbound_proxy_registration-and-outbound_proxy_key) binds each Box to a registration in its own organization.
+A Box or retained checkpoint prevents deletion of that registration.
+The bridge checks registration ID and boot identity independently of password changes.
+
+### Concurrent credential edits
+
+Each replacement supplies a registration ID, endpoint and login.
+Clearing a login or editing only the URL targets the current owner of the name.
+An authenticated endpoint change requires an explicit replacement or clear.
+
+```mermaid
+sequenceDiagram
+    participant A as Editor with old ID
+    participant D as PostgreSQL
+    participant B as Second editor
+    A->>D: Begin transaction
+    B->>D: Delete old registration and commit
+    B->>D: Recreate name with new ID and commit
+    A->>D: Lock registration by organization and name
+    D-->>A: New ID
+    A->>D: Roll back before encryption (409)
+    B->>D: Begin, lock and check new ID
+    B->>D: Share-lock active writer
+    B->>B: Encrypt for this ID and endpoint
+    B->>D: Save endpoint and envelope together, commit
+```
+
+If the first editor locks the row first, deletion waits for that transaction.
+Edits to the same identity commit in lock order.
+A rejected replacement leaves the new registration untouched.
 
 ### Database upgrades
 
-The registration migration needs a unique index on the Box organization and ID.
-The repair migration checks the index even when the first migration is recorded because a concurrent build can leave an invalid index.
-Historical permission labels do not grant access by themselves.
-The service uses read for listing and write for changes including deletion.
-An old delete-only grant cannot authorize a write.
+Use the [migration checklist](../../../apps/api/src/migrations/README.md#organization-proxies) before deploying to a database with preview artifacts.
 
-Preview databases can have recorded migration names, foreign keys and encrypted credentials.
-Keep the physical revision key stable for those constraints and authenticated data.
-Updating a registration replaces one row without scheduling a rollout.
-
-Check previous deployments for multiple revisions, unfinished rollouts and archive pins before upgrading.
-Back up affected data and reconcile it with a compatible reader before accepting writes.
-Keep existing attempt IDs and runtime epochs. Treat old references as legacy with UDP blocked.
-Stop on ambiguous ownership and keep the pins for investigation.
-
-The runtime and intent migrations allow a bootstrap pin before the epoch is known and record pending proxy work.
-A schema rollback refuses to discard live runtime references, outstanding work or a populated registry.
-Use a compatible application version while any of those records remain.
+Listing requires `read:proxies`.
+Creating, editing and deleting require `write:proxies`.
+The migration grants neither permission to existing principals.
 
 ### Credential rotation
 
-Provision one new key only on first initialization.
-Deleting every registration preserves the selected writer and usage counters.
-Keep that writer available on restart. Distribute a new reader key under a fresh ID to all replicas before switching writers.
-The switch checks the expected current writer under lock, and each write checks its reservation again before sealing.
+Initialize an empty registry with one writer. Keep it configured even after deleting every registration.
+Distribute one fresh key and ID to every replica before switching writers.
 
-Retain older keys while records or rollback candidates require them. Never reuse retired key material under a new ID.
-The registry tracks usage by key ID and cannot recognize reused material after retirement.
+The switch verifies the previous writer and waits for saves holding its row lock.
+Whenever a save finds no active row, it repeats the lookup once in the same transaction before encrypting.
+This retry also applies when the lookup did not wait for a lock.
+
+A second empty result or a missing active key on the API replica fails the save with HTTP 503.
+The stored credential stays intact. Retry on a replica that has the current key ring.
+
+| Step | Key rotation | Credential save |
+| --- | --- | --- |
+| 1 | Deactivate A and insert B in one transaction. | |
+| 2 | Hold the uncommitted change. | Request a shared lock on A and wait. |
+| 3 | Commit B as the active writer. | Skip inactive A. The first lookup cannot see B. |
+| 4 | | Repeat the lookup in the same transaction and lock B. |
+| 5 | | Encrypt once with B, save and commit. |
+
+Keep both keys available until re-encryption and the rollback window are complete.
+Retire only inactive, unreferenced keys.
+
+Platform key rotation leaves installed routes and upstream passwords unchanged.
+Running Boxes need no restart.
+Never reuse retired key material under another ID, since the registry cannot detect reuse after removal.
+
+### Rotation budget
+
+For random nonces, cap encryption at [2³² invocations per key across all instances](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38d.pdf#page=29).
+Operators must verify the aggregate limit before enabling credential writes.
+The application holds no usage counter.
+
+Include every replica during rollout, retries, failed commits, duplicate creates and administrative re-encryption.
+Budget prior use, bursts and in-flight calls separately.
+A per-organization request limit cannot establish the total.
+
+Choose a rotation date that keeps the worst-case total below the cap through the maximum cutover delay.
+If the bound is unknown or rotation may run late, operators must pause credential writes and re-encryption while keeping readers available.
