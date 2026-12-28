@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { In, MoreThan } from 'typeorm'
+import { In, MoreThan, Not } from 'typeorm'
 import { Job } from '../entities/job.entity'
 import { JobController } from '../controllers/job.controller'
 import { RunnerContext } from '../../common/interfaces/runner-context.interface'
@@ -308,7 +308,7 @@ describe('JobService.findJobsForRunner', () => {
     const runnerId = 'runner-1'
     await service.findJobsForRunner(runnerId)
     expect(repository.findAndCount).toHaveBeenLastCalledWith({
-      where: { runnerId, payload: expect.objectContaining({ type: 'raw' }) },
+      where: { runnerId, type: Not(In(['OUTBOUND_PROXY'])), payload: expect.objectContaining({ type: 'raw' }) },
       order: { createdAt: 'DESC' },
       skip: 0,
       take: 100,
@@ -317,7 +317,13 @@ describe('JobService.findJobsForRunner', () => {
     // extended startups. The caller also needs the extended capability to see those jobs.
     await service.findJobsForRunner(runnerId, status, 2, 100)
     expect(repository.findAndCount).toHaveBeenLastCalledWith({
-      where: { runnerId, status, directDispatching: false, payload: expect.objectContaining({ type: 'raw' }) },
+      where: {
+        runnerId,
+        status,
+        directDispatching: false,
+        type: Not(In(['OUTBOUND_PROXY'])),
+        payload: expect.objectContaining({ type: 'raw' }),
+      },
       order: { createdAt: 'DESC' },
       skip: 100,
       take: 100,
@@ -336,6 +342,7 @@ describe('JobService.findJobsForRunner', () => {
         status,
         id: MoreThan(cursor),
         directDispatching: false,
+        type: Not(In(['OUTBOUND_PROXY'])),
         payload: expect.objectContaining({ type: 'raw' }),
       },
       order: { id: 'ASC' },
@@ -351,7 +358,12 @@ describe('JobService.findJobsForRunner', () => {
     await service.findJobsForRunner('runner-1', JobStatus.PENDING)
 
     expect(repository.findAndCount).toHaveBeenLastCalledWith({
-      where: { runnerId: 'runner-1', status: JobStatus.PENDING, payload: expect.objectContaining({ type: 'raw' }) },
+      where: {
+        runnerId: 'runner-1',
+        status: JobStatus.PENDING,
+        type: Not(In(['OUTBOUND_PROXY'])),
+        payload: expect.objectContaining({ type: 'raw' }),
+      },
       order: { createdAt: 'DESC' },
       skip: 0,
       take: 100,

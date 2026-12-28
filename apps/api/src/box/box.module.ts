@@ -42,6 +42,9 @@ import { RunnerAdapterFactory } from './runner-adapter/runnerAdapter'
 import { BoxStartAction } from './managers/box-actions/box-start.action'
 import { BoxStopAction } from './managers/box-actions/box-stop.action'
 import { BoxDestroyAction } from './managers/box-actions/box-destroy.action'
+import { ProxyCredentialCipher } from './outbound-proxy/proxy-credential-cipher'
+import { ProxyWorkController } from './controllers/proxy-work.controller'
+import { ProxyWorkStore } from './outbound-proxy/proxy-work.store'
 import { BoxRepository } from './repositories/box.repository'
 import { RegionModule } from '../region/region.module'
 import { ImageModule } from '../image/image.module'
@@ -123,6 +126,7 @@ import { BoxCreationCompensationService } from './services/box-creation-compensa
     ]),
   ],
   controllers: [
+    ProxyWorkController,
     SecretCredentialController,
     BoxMetricController,
     BoxSecretBindingsController,
@@ -137,6 +141,16 @@ import { BoxCreationCompensationService } from './services/box-creation-compensa
     FeatureUsageController,
   ],
   providers: [
+    {
+      provide: ProxyCredentialCipher,
+      useFactory: () => new ProxyCredentialCipher(process.env.OUTBOUND_PROXY_REGISTRY_KEYS),
+    },
+    {
+      provide: ProxyWorkStore,
+      inject: [DataSource, ProxyCredentialCipher, BoxRepository],
+      useFactory: (db: DataSource, cipher: ProxyCredentialCipher, boxes: BoxRepository) =>
+        new ProxyWorkStore(db, cipher, (box, previous) => boxes.publishCommittedUpdate(box, previous)),
+    },
     BoxSecretCleanupService,
     OrgSecretRetirementService,
     SecretCredentialService,
@@ -208,6 +222,8 @@ import { BoxCreationCompensationService } from './services/box-creation-compensa
     },
   ],
   exports: [
+    ProxyCredentialCipher,
+    ProxyWorkStore,
     OrgSecretRetirementService,
     SecretServerClient,
     CheckpointService,
