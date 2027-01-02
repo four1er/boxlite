@@ -793,7 +793,11 @@ export class BoxliteWsProxyService {
       ) {
         throw new ServiceUnavailableException('The JWT verification provider is unavailable')
       }
-      if (code === 'ERR_JOSE_ALG_NOT_ALLOWED' || /^ERR_(JWS_|JWT_|JWKS_NO_MATCHING_KEY)/.test(code)) return undefined
+      if (
+        code === 'ERR_JOSE_ALG_NOT_ALLOWED' ||
+        /^ERR_(JWS_|JWT_|JWKS_NO_MATCHING_KEY|JWKS_MULTIPLE_MATCHING_KEYS)/.test(code)
+      )
+        return undefined
       throw error
     })
     const userId = verified && jwtUserId(verified)

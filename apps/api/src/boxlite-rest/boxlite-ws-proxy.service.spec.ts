@@ -537,6 +537,18 @@ describe('BoxliteWsProxyService', () => {
     expect(organizationUserService.findOne).not.toHaveBeenCalled()
   })
 
+  it('rejects JWT bearer tokens matching multiple JWKS keys for websocket attach', async () => {
+    const { service, organizationUserService, jwtStrategy } = buildAuthHarness()
+    jwtStrategy.verifyToken.mockRejectedValue(
+      Object.assign(new Error('multiple matching keys found in the JSON Web Key Set'), {
+        code: 'ERR_JWKS_MULTIPLE_MATCHING_KEYS',
+      }),
+    )
+
+    await expect(service.authenticate(authRequest(jwt), jwtTenant)).resolves.toBeNull()
+    expect(organizationUserService.findOne).not.toHaveBeenCalled()
+  })
+
   it('rejects JWT attach when organization membership has been removed', async () => {
     const { service, organizationUserService, jwtStrategy } = buildAuthHarness()
     jwtStrategy.verifyToken.mockResolvedValue({ sub: 'user-1', email: 'dev@acme.test' })
